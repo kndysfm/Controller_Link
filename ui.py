@@ -64,3 +64,21 @@ class CL_PT_Main(bpy.types.Panel):
             for prop_name in button_keys:
                 row = layout.row()
                 row.prop(cl_reader, f'["{prop_name}"]', text=prop_name.replace("controller_button_", "").capitalize())
+
+            # Show accelerometer values (m/s²)
+            accel_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_accel_"))
+            if accel_keys:
+                layout.separator()
+                layout.label(text="Accelerometer (m/s²):")
+                for prop_name in accel_keys:
+                    row = layout.row()
+                    row.prop(cl_reader, f'["{prop_name}"]', text=prop_name.replace("controller_accel_", "").upper())
+
+            # Show gyroscope values (rad/s)
+            gyro_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_gyro_"))
+            if gyro_keys:
+                layout.separator()
+                layout.label(text="Gyroscope (rad/s):")
+                for prop_name in gyro_keys:
+                    row = layout.row()
+                    row.prop(cl_reader, f'["{prop_name}"]', text=prop_name.replace("controller_gyro_", "").upper())

@@ -1,5 +1,6 @@
 import bpy
 import sdl2
+import ctypes
 
 def get_reader():
     return bpy.data.objects.get("CL_reader")
@@ -41,6 +42,19 @@ class SDL2_Controller_Handler:
                     self.controller_name = name_ptr.decode("utf-8") if name_ptr else "Unknown"
                     self.is_gamecontroller = True
                 break
+
+        # Enable motion sensors if supported (e.g. DualSense accelerometer / gyro)
+        self.has_accel = False
+        self.has_gyro = False
+        if self.is_gamecontroller and self.controller:
+            if sdl2.SDL_GameControllerHasSensor(self.controller, sdl2.SDL_SENSOR_ACCEL):
+                sdl2.SDL_GameControllerSetSensorEnabled(self.controller, sdl2.SDL_SENSOR_ACCEL, True)
+                self.has_accel = True
+                print("[Controller Link] Accelerometer enabled.")
+            if sdl2.SDL_GameControllerHasSensor(self.controller, sdl2.SDL_SENSOR_GYRO):
+                sdl2.SDL_GameControllerSetSensorEnabled(self.controller, sdl2.SDL_SENSOR_GYRO, True)
+                self.has_gyro = True
+                print("[Controller Link] Gyroscope enabled.")
 
         if not self.controller:
             # Fallback to raw joystick if no recognized gamecontroller found
@@ -95,6 +109,28 @@ class SDL2_Controller_Handler:
         else:
             # No controller or joystick
             return
+
+        # Poll motion sensors (accelerometer / gyroscope) — GameController API only
+        if self.is_gamecontroller and self.controller:
+            sensor_data = (ctypes.c_float * 3)()
+
+            if self.has_accel:
+                ret = sdl2.SDL_GameControllerGetSensorData(
+                    self.controller, sdl2.SDL_SENSOR_ACCEL, sensor_data, 3
+                )
+                if ret == 0:
+                    cl_reader["controller_accel_x"] = float(sensor_data[0])
+                    cl_reader["controller_accel_y"] = float(sensor_data[1])
+                    cl_reader["controller_accel_z"] = float(sensor_data[2])
+
+            if self.has_gyro:
+                ret = sdl2.SDL_GameControllerGetSensorData(
+                    self.controller, sdl2.SDL_SENSOR_GYRO, sensor_data, 3
+                )
+                if ret == 0:
+                    cl_reader["controller_gyro_x"] = float(sensor_data[0])
+                    cl_reader["controller_gyro_y"] = float(sensor_data[1])
+                    cl_reader["controller_gyro_z"] = float(sensor_data[2])
 
         # Trigger update on the empty to force driver updates
         cl_reader.location = cl_reader.location
