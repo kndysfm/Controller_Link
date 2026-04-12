@@ -23,6 +23,8 @@ class IMUFusion:
         self.map_gy = mathutils.Vector((0.0, -1.0, 0.0))
         self.map_gz = mathutils.Vector((0.0, 0.0, -1.0))
 
+        # Trust accel only when its magnitude is close to 1g.
+        self.accel_mag_min = 6.8 # 1g - 3.0
     def set_axis_map_accel(self, x_axis, y_axis, z_axis):
         self.map_ax = mathutils.Vector(x_axis)
         self.map_ay = mathutils.Vector(y_axis)
