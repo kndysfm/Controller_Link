@@ -2,8 +2,10 @@ import bpy
 import sdl2
 import ctypes
 
+
 def get_reader():
     return bpy.data.objects.get("CL_reader")
+
 
 def create_reader():
     cl_reader = get_reader()
@@ -12,6 +14,7 @@ def create_reader():
         cl_reader.use_fake_user = True
     return cl_reader
 
+
 def keyframe_inputs(scene):
     reader = get_reader()
     if not reader:
@@ -19,11 +22,25 @@ def keyframe_inputs(scene):
 
     frame = scene.frame_current
     for prop_name, prop_value in reader.items():
-        if prop_name.startswith("controller_"):
-            try:
-                reader.keyframe_insert(data_path='["{}"]'.format(prop_name), frame=frame)
-            except Exception as e:
-                print(f"Failed to keyframe {prop_name}: {e}") 
+        if not prop_name.startswith("controller_"):
+            continue
+        # Skip masked properties — preserve existing keyframes
+        if reader.get("mask_" + prop_name, False):
+            continue
+        try:
+            reader.keyframe_insert(data_path='["{}"]'.format(prop_name), frame=frame)
+        except Exception as e:
+            print(f"Failed to keyframe {prop_name}: {e}")
+
+
+def _stop_recording(context):
+    """Stop recording without disconnecting the controller."""
+    if bpy.context.screen.is_animation_playing:
+        bpy.ops.screen.animation_play()
+    if keyframe_inputs in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.remove(keyframe_inputs)
+    context.scene.cl_record_modal_running = False
+
 
 class SDL2_Controller_Handler:
     def __init__(self):
@@ -31,6 +48,8 @@ class SDL2_Controller_Handler:
         self.joystick = None
         self.controller_name = ""
         self.is_gamecontroller = False
+        # Live sensor values — always current regardless of mask state
+        self.sensor_values = {}
 
         sdl2.SDL_Init(sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_JOYSTICK)
 
@@ -68,6 +87,20 @@ class SDL2_Controller_Handler:
             else:
                 print("No game controller or joystick found.")
 
+    def _write_prop(self, cl_reader, prop_id, value):
+        """Store live value in sensor_values always.
+        Write to cl_reader only when not masked, so masked properties
+        retain their previously recorded (animated) values as Driver output."""
+        self.sensor_values[prop_id] = value
+
+        mask_key = "mask_" + prop_id
+        # Initialize mask property on first encounter
+        if mask_key not in cl_reader:
+            cl_reader[mask_key] = False
+
+        if not cl_reader.get(mask_key, False):
+            cl_reader[prop_id] = value
+
     def poll(self):
         sdl2.SDL_PumpEvents()
         cl_reader = get_reader()
@@ -82,14 +115,14 @@ class SDL2_Controller_Handler:
                     prop_id = f"controller_axis_{name}"
                     raw = sdl2.SDL_GameControllerGetAxis(self.controller, axis)
                     value = max(-1.0, min(1.0, raw / 32767.0))
-                    cl_reader[prop_id] = value
+                    self._write_prop(cl_reader, prop_id, value)
 
             for button in range(sdl2.SDL_CONTROLLER_BUTTON_MAX):
                 if sdl2.SDL_GameControllerHasButton(self.controller, button):
                     name = sdl2.SDL_GameControllerGetStringForButton(button).decode("utf-8")
                     prop_id = f"controller_button_{name}"
                     pressed = bool(sdl2.SDL_GameControllerGetButton(self.controller, button))
-                    cl_reader[prop_id] = pressed
+                    self._write_prop(cl_reader, prop_id, pressed)
 
         elif self.joystick:
             # Poll raw joystick axes and buttons (fallback)
@@ -98,13 +131,13 @@ class SDL2_Controller_Handler:
                 raw = sdl2.SDL_JoystickGetAxis(self.joystick, axis)
                 value = max(-1.0, min(1.0, raw / 32767.0))
                 prop_id = f"controller_axis_{axis}"
-                cl_reader[prop_id] = value
+                self._write_prop(cl_reader, prop_id, value)
 
             num_buttons = sdl2.SDL_JoystickNumButtons(self.joystick)
             for button in range(num_buttons):
                 pressed = bool(sdl2.SDL_JoystickGetButton(self.joystick, button))
                 prop_id = f"controller_button_{button}"
-                cl_reader[prop_id] = pressed
+                self._write_prop(cl_reader, prop_id, pressed)
 
         else:
             # No controller or joystick
@@ -119,28 +152,30 @@ class SDL2_Controller_Handler:
                     self.controller, sdl2.SDL_SENSOR_ACCEL, sensor_data, 3
                 )
                 if ret == 0:
-                    cl_reader["controller_accel_x"] = float(sensor_data[0])
-                    cl_reader["controller_accel_y"] = float(sensor_data[1])
-                    cl_reader["controller_accel_z"] = float(sensor_data[2])
+                    self._write_prop(cl_reader, "controller_accel_x", float(sensor_data[0]))
+                    self._write_prop(cl_reader, "controller_accel_y", float(sensor_data[1]))
+                    self._write_prop(cl_reader, "controller_accel_z", float(sensor_data[2]))
 
             if self.has_gyro:
                 ret = sdl2.SDL_GameControllerGetSensorData(
                     self.controller, sdl2.SDL_SENSOR_GYRO, sensor_data, 3
                 )
                 if ret == 0:
-                    cl_reader["controller_gyro_x"] = float(sensor_data[0])
-                    cl_reader["controller_gyro_y"] = float(sensor_data[1])
-                    cl_reader["controller_gyro_z"] = float(sensor_data[2])
+                    self._write_prop(cl_reader, "controller_gyro_x", float(sensor_data[0]))
+                    self._write_prop(cl_reader, "controller_gyro_y", float(sensor_data[1]))
+                    self._write_prop(cl_reader, "controller_gyro_z", float(sensor_data[2]))
 
         # Trigger update on the empty to force driver updates
         cl_reader.location = cl_reader.location
 
+
 class CL_OT_LiveControllerInputs(bpy.types.Operator):
-    """Get Controller Inputs (Live, ie without animation playback)"""
+    """Connect or disconnect gamepad input (polling runs continuously while connected)"""
     bl_idname = "wm.cl_live_controller_inputs"
     bl_label = "Get Controller Inputs"
 
     _timer = None
+    sdl2_controller_handler = None
 
     def modal(self, context, event):
         if event.type == 'TIMER':
@@ -151,25 +186,21 @@ class CL_OT_LiveControllerInputs(bpy.types.Operator):
         return {'PASS_THROUGH'}
 
     def execute(self, context):
-        
-        create_reader()
-
-        if context.scene.cl_record_modal_running:
-            context.scene.cl_record_modal_running = False
-
+        # Toggle: if already connected, disconnect everything
         if context.scene.cl_live_modal_running:
+            if context.scene.cl_record_modal_running:
+                _stop_recording(context)
             context.scene.cl_live_modal_running = False
             return {'CANCELLED'}
 
+        create_reader()
         CL_OT_LiveControllerInputs.sdl2_controller_handler = SDL2_Controller_Handler()
 
         wm = context.window_manager
         self._timer = wm.event_timer_add(time_step=1/60, window=context.window)
         wm.modal_handler_add(self)
 
-        # Set flag
         context.scene.cl_live_modal_running = True
-
         bpy.ops.wm.cl_create_nodegroup()
 
         return {'RUNNING_MODAL'}
@@ -178,72 +209,35 @@ class CL_OT_LiveControllerInputs(bpy.types.Operator):
         wm = context.window_manager
         if self._timer:
             wm.event_timer_remove(self._timer)
-
+        if context.scene.cl_record_modal_running:
+            _stop_recording(context)
         context.scene.cl_live_modal_running = False
+        self.report({'INFO'}, "Controller disconnected.")
 
-        self.report({'INFO'}, "Stopped live inputs.")
 
 class CL_OT_RecordControllerInputs(bpy.types.Operator):
-    """Get Controller Inputs (Record, ie with animation playback and keyframing)"""
+    """Toggle keyframe recording — controller must be connected first"""
     bl_idname = "wm.cl_record_controller_inputs"
     bl_label = "Record Controller Inputs"
 
-    _timer = None
-
-    def modal(self, context, event):
-        if event.type == 'TIMER':
-            CL_OT_LiveControllerInputs.sdl2_controller_handler.poll()
-        if not context.scene.cl_record_modal_running or event.type in {'ESC'}:
-            self.cancel(context)
-            return {'CANCELLED'}
-        return {'PASS_THROUGH'}
-
     def execute(self, context):
-
-        create_reader()
-
-        if context.scene.cl_live_modal_running:
-            context.scene.cl_live_modal_running = False
-    
-        if context.scene.cl_record_modal_running:
-            context.scene.cl_record_modal_running = False
+        if not context.scene.cl_live_modal_running:
+            self.report({'WARNING'}, "Connect the controller first.")
             return {'CANCELLED'}
-        
-        CL_OT_RecordControllerInputs.sdl2_controller_handler = SDL2_Controller_Handler()
 
-        if keyframe_inputs not in bpy.app.handlers.frame_change_pre:
-            bpy.app.handlers.frame_change_pre.append(keyframe_inputs)
-
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(time_step=1/60, window=context.window)
-        wm.modal_handler_add(self)
-
-        # Play timeline
-        bpy.ops.screen.animation_play()
-
-        # Set flag
-        context.scene.cl_record_modal_running = True
-
-        bpy.ops.wm.cl_create_nodegroup()
-
-        return {'RUNNING_MODAL'}
-
-    def cancel(self, context):
-        wm = context.window_manager
-        if self._timer:
-            wm.event_timer_remove(self._timer)
-
-        # Stop timeline if it is playing
-        if bpy.context.screen.is_animation_playing:
+        if context.scene.cl_record_modal_running:
+            # Stop recording, keep controller connected
+            _stop_recording(context)
+            self.report({'INFO'}, "Stopped recording.")
+        else:
+            if keyframe_inputs not in bpy.app.handlers.frame_change_pre:
+                bpy.app.handlers.frame_change_pre.append(keyframe_inputs)
             bpy.ops.screen.animation_play()
+            context.scene.cl_record_modal_running = True
+            bpy.ops.wm.cl_create_nodegroup()
+            self.report({'INFO'}, "Recording started.")
 
-        # Remove handler
-        if keyframe_inputs in bpy.app.handlers.frame_change_pre:
-            bpy.app.handlers.frame_change_pre.remove(keyframe_inputs)
-
-        context.scene.cl_record_modal_running = False
-
-        self.report({'INFO'}, "Stopped recording inputs.")
+        return {'FINISHED'}
 
 
 class CL_OT_CreateNodegroup(bpy.types.Operator):
@@ -256,76 +250,52 @@ class CL_OT_CreateNodegroup(bpy.types.Operator):
         group_name = "CL_ControllerInputs"
         nodegroup = bpy.data.node_groups.get(group_name)
 
-        # Collect desired outputs
-        desired_outputs = {
-            prop_name for prop_name, value in reader.items()
-            if prop_name.startswith("controller_") and isinstance(value, (float, int, bool))
-        }
-
-        # Rebuild nodegroup if output list is out of sync
-        if nodegroup:
-            current_outputs = {
-                socket.name for socket in nodegroup.interface.items_tree
-                if socket.in_out == 'OUTPUT'
-            }
-            if current_outputs != desired_outputs:
-                bpy.data.node_groups.remove(nodegroup)
-                nodegroup = None
-
+        # Create nodegroup if missing — never destroy an existing one
         if nodegroup is None:
             nodegroup = bpy.data.node_groups.new(group_name, 'GeometryNodeTree')
 
-        # Find or create group output node
         output_node = next((n for n in nodegroup.nodes if n.type == 'GROUP_OUTPUT'), None)
         if not output_node:
             output_node = nodegroup.nodes.new('NodeGroupOutput')
             output_node.location = (0, 0)
 
-        for prop_name in desired_outputs:
-            # Create output interface socket if needed
+        for prop_name, value in reader.items():
+            if not prop_name.startswith("controller_"):
+                continue
+            if not isinstance(value, (float, int, bool)):
+                continue
+
+            # Add socket only if absent — existing sockets (and their drivers) are untouched
             if not nodegroup.interface.items_tree.get(prop_name):
-                nodegroup.interface.new_socket(prop_name, in_out="OUTPUT", socket_type="NodeSocketFloat")
+                nodegroup.interface.new_socket(
+                    prop_name, in_out="OUTPUT", socket_type="NodeSocketFloat"
+                )
 
-            # Connect socket to output node
-            if prop_name not in output_node.inputs:
-                continue  # Something's wrong, skip
+            output_socket = output_node.inputs.get(prop_name)
+            if not output_socket:
+                continue
 
-            output_socket = output_node.inputs[prop_name]
-
-            # Set up or reuse driver
+            # driver_add() returns the existing FCurve when a driver is already present.
+            # NodeSocketFloat has no .animation_data — drivers are owned by the nodegroup.
+            # We detect an existing driver by checking whether variables are already set up.
             try:
                 fcurve = output_socket.driver_add('default_value')
             except RuntimeError:
-                fcurve = output_socket.animation_data and next(
-                    (fc for fc in output_socket.animation_data.drivers if fc.data_path == 'default_value'),
-                    None
-                )
+                continue
 
-            if not fcurve:
+            if fcurve.driver.variables:
+                # Driver was configured in a previous session — leave it untouched
                 continue
 
             fcurve.driver.type = 'SCRIPTED'
             driver = fcurve.driver
-
-            # Avoid adding duplicate variables
-            existing_var = next((v for v in driver.variables if v.name == 'var'), None)
-            if not existing_var:
-                var = driver.variables.new()
-                var.name = 'var'
-                var.type = 'SINGLE_PROP'
-                var.targets[0].id_type = 'OBJECT'
-                var.targets[0].id = reader
-                var.targets[0].data_path = f'["{prop_name}"]'
-            else:
-                var = existing_var
-                # Make sure the target is correct
-                tgt = var.targets[0]
-                tgt.id_type = 'OBJECT'
-                tgt.id = reader
-                tgt.data_path = f'["{prop_name}"]'
-
+            var = driver.variables.new()
+            var.name = 'var'
+            var.type = 'SINGLE_PROP'
+            var.targets[0].id_type = 'OBJECT'
+            var.targets[0].id = reader
+            var.targets[0].data_path = f'["{prop_name}"]'
             driver.expression = 'var'
 
         self.report({'INFO'}, f"Node group '{group_name}' ready with controller outputs.")
         return {'FINISHED'}
-
