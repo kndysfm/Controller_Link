@@ -38,9 +38,14 @@ def keyframe_inputs(scene):
 
 
 def _stop_recording(context):
-    """Stop recording without disconnecting the controller."""
-    if bpy.context.screen.is_animation_playing:
-        bpy.ops.screen.animation_play()
+    """Stop recording without disconnecting the controller.
+    If recording started playback, stop playback as well."""
+    # Stop playback only if we started it ourselves
+    if context.scene.get("cl_record_started_playback", False):
+        if bpy.context.screen.is_animation_playing:
+            bpy.ops.screen.animation_play()
+        context.scene["cl_record_started_playback"] = False
+
     if keyframe_inputs in bpy.app.handlers.frame_change_pre:
         bpy.app.handlers.frame_change_pre.remove(keyframe_inputs)
     context.scene.cl_record_modal_running = False
@@ -223,6 +228,7 @@ class CL_OT_LiveControllerInputs(bpy.types.Operator):
         if self._timer:
             wm.event_timer_remove(self._timer)
         if context.scene.cl_record_modal_running:
+
             _stop_recording(context)
         context.scene.cl_live_modal_running = False
         self.report({'INFO'}, "Controller disconnected.")
@@ -245,7 +251,12 @@ class CL_OT_RecordControllerInputs(bpy.types.Operator):
         else:
             if keyframe_inputs not in bpy.app.handlers.frame_change_pre:
                 bpy.app.handlers.frame_change_pre.append(keyframe_inputs)
-            bpy.ops.screen.animation_play()
+            # Start playback only if not already playing and track that we started it
+            if not bpy.context.screen.is_animation_playing:
+                bpy.ops.screen.animation_play()
+                context.scene["cl_record_started_playback"] = True
+            else:
+                context.scene["cl_record_started_playback"] = False
             context.scene.cl_record_modal_running = True
             bpy.ops.wm.cl_create_nodegroup()
             self.report({'INFO'}, "Recording started.")
