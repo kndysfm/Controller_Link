@@ -20,6 +20,10 @@ classes = (
     main.CL_OT_RecordControllerInputs,
     main.CL_OT_CreateNodegroup,
     ui.CL_PT_Main,
+    ui.CL_PT_Axes,
+    ui.CL_PT_Buttons,
+    ui.CL_PT_IMU,
+    ui.CL_PT_Sensors,
 )
 
 def register():

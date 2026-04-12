@@ -1,6 +1,9 @@
 import bpy
 import sdl2
 import ctypes
+import time
+
+from .imu import IMUFusion
 
 
 def get_reader():
@@ -26,7 +29,7 @@ def keyframe_inputs(scene):
 
     frame = scene.frame_current
     for prop_name, prop_value in reader.items():
-        if not prop_name.startswith("controller_"):
+        if not (prop_name.startswith("controller_") or prop_name.startswith("computed_")):
             continue
         # Skip masked properties — preserve existing keyframes
         if reader.get("mask_" + prop_name, False):
@@ -59,6 +62,8 @@ class SDL2_Controller_Handler:
         self.is_gamecontroller = False
         # Live sensor values — always current regardless of mask state
         self.sensor_values = {}
+        self.imu = IMUFusion()
+        self.last_ts = time.perf_counter()
 
         sdl2.SDL_Init(sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_JOYSTICK)
 
@@ -125,6 +130,14 @@ class SDL2_Controller_Handler:
         if not cl_reader:
             return
 
+        now = time.perf_counter()
+        dt = now - self.last_ts
+        self.last_ts = now
+        if dt <= 0.0:
+            dt = 1.0 / 60.0
+        elif dt > 0.1:
+            dt = 0.1
+
         if self.is_gamecontroller and self.controller:
             # Poll GameController axes and buttons (standardized)
             for axis in range(sdl2.SDL_CONTROLLER_AXIS_MAX):
@@ -164,24 +177,43 @@ class SDL2_Controller_Handler:
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
         if self.is_gamecontroller and self.controller:
             sensor_data = (ctypes.c_float * 3)()
+            accel = None
+            gyro = None
 
             if self.has_accel:
                 ret = sdl2.SDL_GameControllerGetSensorData(
                     self.controller, sdl2.SDL_SENSOR_ACCEL, sensor_data, 3
                 )
                 if ret == 0:
-                    self._write_prop(cl_reader, "controller_accel_x", float(sensor_data[0]))
-                    self._write_prop(cl_reader, "controller_accel_y", float(sensor_data[1]))
-                    self._write_prop(cl_reader, "controller_accel_z", float(sensor_data[2]))
+                    accel = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
+                    self._write_prop(cl_reader, "controller_accel_x", accel[0])
+                    self._write_prop(cl_reader, "controller_accel_y", accel[1])
+                    self._write_prop(cl_reader, "controller_accel_z", accel[2])
 
             if self.has_gyro:
                 ret = sdl2.SDL_GameControllerGetSensorData(
                     self.controller, sdl2.SDL_SENSOR_GYRO, sensor_data, 3
                 )
                 if ret == 0:
-                    self._write_prop(cl_reader, "controller_gyro_x", float(sensor_data[0]))
-                    self._write_prop(cl_reader, "controller_gyro_y", float(sensor_data[1]))
-                    self._write_prop(cl_reader, "controller_gyro_z", float(sensor_data[2]))
+                    gyro = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
+                    self._write_prop(cl_reader, "controller_gyro_x", gyro[0])
+                    self._write_prop(cl_reader, "controller_gyro_y", gyro[1])
+                    self._write_prop(cl_reader, "controller_gyro_z", gyro[2])
+
+            if gyro is not None:
+                self.imu.update(gyro_xyz=gyro, accel_xyz=accel, dt=dt)
+
+                qw, qx, qy, qz = self.imu.get_quaternion_wxyz()
+                ex, ey, ez = self.imu.get_euler_xyz()
+
+                self._write_prop(cl_reader, "computed_rot_quat_w", qw)
+                self._write_prop(cl_reader, "computed_rot_quat_x", qx)
+                self._write_prop(cl_reader, "computed_rot_quat_y", qy)
+                self._write_prop(cl_reader, "computed_rot_quat_z", qz)
+
+                self._write_prop(cl_reader, "computed_rot_euler_x", ex)
+                self._write_prop(cl_reader, "computed_rot_euler_y", ey)
+                self._write_prop(cl_reader, "computed_rot_euler_z", ez)
 
         # Trigger update on the empty to force driver updates
         cl_reader.location = cl_reader.location
@@ -284,7 +316,7 @@ class CL_OT_CreateNodegroup(bpy.types.Operator):
             output_node.location = (0, 0)
 
         for prop_name, value in reader.items():
-            if not prop_name.startswith("controller_"):
+            if not (prop_name.startswith("controller_") or prop_name.startswith("computed_")):
                 continue
             if not isinstance(value, (float, int, bool)):
                 continue

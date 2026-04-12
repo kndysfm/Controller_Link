@@ -13,8 +13,8 @@ def _fmt_sensor(value) -> str:
         return str(value)
 
 
-def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label):
-    """Draw one section (Axes / Buttons / Accelerometer / Gyroscope).
+def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label=""):
+    """Draw one section (Axes / Buttons / IMU).
 
     Each row:
       [Mask toggle]  Name  │  Sensor (label)  │  Driver (prop or label)
@@ -31,7 +31,8 @@ def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label):
 
     is_boolean = prefix == "controller_button_"
 
-    layout.label(text=section_label)
+    if section_label:
+        layout.label(text=section_label)
 
     # Column header row
     header = layout.row(align=True)
@@ -95,6 +96,14 @@ def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label):
                 val_split.label(text="—")
 
 
+def _get_context_data(context):
+    handler = getattr(main.CL_OT_LiveControllerInputs, "sdl2_controller_handler", None)
+    cl_reader = main.get_reader()
+    return handler, cl_reader
+
+
+# ── Main panel ────────────────────────────────────────────────────────────────
+
 class CL_PT_Main(bpy.types.Panel):
     bl_label = "Controller Inputs"
     bl_idname = "CL_PT_Main"
@@ -140,73 +149,116 @@ class CL_PT_Main(bpy.types.Panel):
         layout.separator()
 
         # ── Controller name ───────────────────────────────────────
-        handler = getattr(
-            main.CL_OT_LiveControllerInputs, "sdl2_controller_handler", None
-        )
+        handler, _ = _get_context_data(context)
         if handler and handler.controller:
             layout.label(text=f"Controller: {handler.controller_name}")
         else:
             layout.label(text="No controller detected.")
 
-        cl_reader = main.get_reader()
+
+# ── Sub-panels ────────────────────────────────────────────────────────────────
+
+class CL_PT_Axes(bpy.types.Panel):
+    bl_label = "Axes"
+    bl_idname = "CL_PT_Axes"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        handler, cl_reader = _get_context_data(context)
         if not cl_reader:
-            layout.label(text="No reader object found.")
+            return
+        _draw_prop_group(
+            self.layout, cl_reader, handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_axis_")),
+            prefix="controller_axis_",
+        )
+
+
+class CL_PT_Buttons(bpy.types.Panel):
+    bl_label = "Buttons"
+    bl_idname = "CL_PT_Buttons"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+        _draw_prop_group(
+            self.layout, cl_reader, handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_button_")),
+            prefix="controller_button_",
+        )
+
+
+class CL_PT_IMU(bpy.types.Panel):
+    bl_label = "IMU"
+    bl_idname = "CL_PT_IMU"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
             return
 
-        layout.separator()
+        euler_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_euler_"))
+        quat_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_quat_"))
+        rate_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_yaw_rate_"))
 
-        # ── Axes ──────────────────────────────────────────────────
-        _draw_prop_group(
-            layout,
-            cl_reader,
-            handler,
-            keys=sorted(
-                k for k in cl_reader.keys() if k.startswith("controller_axis_")
-            ),
-            prefix="controller_axis_",
-            section_label="Axes:",
-        )
+        _draw_prop_group(layout, cl_reader, handler, euler_keys, "computed_rot_euler_", "Euler (rad):")
 
-        layout.separator()
-
-        # ── Buttons ───────────────────────────────────────────────
-        _draw_prop_group(
-            layout,
-            cl_reader,
-            handler,
-            keys=sorted(
-                k for k in cl_reader.keys() if k.startswith("controller_button_")
-            ),
-            prefix="controller_button_",
-            section_label="Buttons:",
-        )
-
-        # ── Accelerometer (m/s²) ──────────────────────────────────
-        accel_keys = sorted(
-            k for k in cl_reader.keys() if k.startswith("controller_accel_")
-        )
-        if accel_keys:
+        if euler_keys and quat_keys:
             layout.separator()
-            _draw_prop_group(
-                layout,
-                cl_reader,
-                handler,
-                keys=accel_keys,
-                prefix="controller_accel_",
-                section_label="Accelerometer (m/s²):",
-            )
+        _draw_prop_group(layout, cl_reader, handler, quat_keys, "computed_rot_quat_", "Quaternion:")
 
-        # ── Gyroscope (rad/s) ─────────────────────────────────────
-        gyro_keys = sorted(
-            k for k in cl_reader.keys() if k.startswith("controller_gyro_")
-        )
-        if gyro_keys:
+
+class CL_PT_Sensors(bpy.types.Panel):
+    bl_label = "Raw Sensors"
+    bl_idname = "CL_PT_Sensors"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_IMU"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+
+        accel_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_accel_"))
+        gyro_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_gyro_"))
+
+        _draw_prop_group(layout, cl_reader, handler, accel_keys, "controller_accel_", "Accelerometer (m/s²):")
+
+        if accel_keys and gyro_keys:
             layout.separator()
-            _draw_prop_group(
-                layout,
-                cl_reader,
-                handler,
-                keys=gyro_keys,
-                prefix="controller_gyro_",
-                section_label="Gyroscope (rad/s):",
-            )
+        _draw_prop_group(layout, cl_reader, handler, gyro_keys, "controller_gyro_", "Gyroscope (rad/s):")
+
