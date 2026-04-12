@@ -65,6 +65,9 @@ class SDL2_Controller_Handler:
         self.imu = IMUFusion()
         self.last_ts = time.perf_counter()
 
+        self.enable_imu_debug_print = False
+        self.last_debug_print_ts = 0.0
+
         sdl2.SDL_Init(sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_JOYSTICK)
 
         for i in range(sdl2.SDL_NumJoysticks()):
@@ -123,6 +126,37 @@ class SDL2_Controller_Handler:
 
         if not cl_reader.get(mask_key, False):
             cl_reader[prop_id] = value
+
+    def _print_imu_debug(self):
+        state = self.imu.get_debug_state()
+        if not state:
+            return
+
+        def fmt_vec(name, value):
+            if value is None:
+                return f"{name}=None"
+            return f"{name}=({value[0]:+.4f}, {value[1]:+.4f}, {value[2]:+.4f})"
+
+        quat = state.get("quat")
+        euler = state.get("euler")
+        accel_norm = state.get("accel_norm")
+        accel_norm_text = "None" if accel_norm is None else f"{accel_norm:.4f}"
+        accel_trusted = state.get("accel_trusted", False)
+
+        print(
+            "[Controller Link][IMU] "
+            f"dt={state.get('dt', 0.0):.4f} "
+            f"{fmt_vec('gyro_raw', state.get('gyro_raw'))} "
+            f"{fmt_vec('gyro_corrected', state.get('gyro_corrected'))} "
+            f"{fmt_vec('gyro_bias', state.get('gyro_bias'))} "
+            f"{fmt_vec('accel_raw', state.get('accel_raw'))} "
+            f"{fmt_vec('accel_lp', state.get('accel_lp'))} "
+            f"accel_norm={accel_norm_text} "
+            f"accel_trusted={accel_trusted} "
+            f"{fmt_vec('gravity_error', state.get('gravity_error'))} "
+            f"quat=({quat[0]:+.4f}, {quat[1]:+.4f}, {quat[2]:+.4f}, {quat[3]:+.4f}) "
+            f"euler=({euler[0]:+.4f}, {euler[1]:+.4f}, {euler[2]:+.4f})"
+        )
 
     def poll(self):
         sdl2.SDL_PumpEvents()
@@ -202,6 +236,10 @@ class SDL2_Controller_Handler:
 
             if gyro is not None:
                 self.imu.update(gyro_xyz=gyro, accel_xyz=accel, dt=dt)
+
+                if self.enable_imu_debug_print and now - self.last_debug_print_ts >= 0.5:
+                    self._print_imu_debug()
+                    self.last_debug_print_ts = now
 
                 qw, qx, qy, qz = self.imu.get_quaternion_wxyz()
                 ex, ey, ez = self.imu.get_euler_xyz()
