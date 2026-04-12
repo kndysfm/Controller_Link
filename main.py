@@ -16,6 +16,10 @@ def create_reader():
 
 
 def keyframe_inputs(scene):
+    # Safety guard: only keyframe while recording is explicitly active.
+    if not getattr(scene, "cl_record_modal_running", False):
+        return
+
     reader = get_reader()
     if not reader:
         return
@@ -92,6 +96,15 @@ class SDL2_Controller_Handler:
         Write to cl_reader only when not masked, so masked properties
         retain their previously recorded (animated) values as Driver output."""
         self.sensor_values[prop_id] = value
+
+        # While timeline playback is running, do not push sensor values into
+        # animated custom props unless recording is explicitly active.
+        scene = bpy.context.scene
+        is_recording = bool(getattr(scene, "cl_record_modal_running", False)) if scene else False
+        screen = bpy.context.screen
+        is_playing = bool(screen and screen.is_animation_playing)
+        if is_playing and not is_recording:
+            return
 
         mask_key = "mask_" + prop_id
         # Initialize mask property on first encounter
