@@ -4,11 +4,9 @@ from . import main
 
 
 def _fmt_sensor(value) -> str:
-    """Format a raw sensor value for display as a label."""
+    """Format a float sensor value for display as a label."""
     if value is None:
         return "—"
-    if isinstance(value, bool):
-        return "●" if value else "○"
     try:
         return f"{float(value):+.3f}"
     except (TypeError, ValueError):
@@ -19,14 +17,19 @@ def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label):
     """Draw one section (Axes / Buttons / Accelerometer / Gyroscope).
 
     Each row:
-      [Mask toggle]  Name  │  Sensor (label)  │  Driver (prop, RNA-accessible)
+      [Mask toggle]  Name  │  Sensor (label)  │  Driver (prop or label)
 
     - Mask   : checkbox in cl_reader["mask_<prop>"]
     - Sensor : live value from handler.sensor_values — always current, label only
-    - Driver : cl_reader[prop] as emboss=False prop widget → right-click RNA works
+    - Driver : cl_reader[prop]
+                 float props → emboss=False prop widget (RNA right-click works)
+                 bool props  → emboss=False prop widget (checkbox icon, RNA right-click works)
+    Both Sensor and Driver columns for button props use CHECKBOX_HLT/DEHLT icons.
     """
     if not keys:
         return
+
+    is_boolean = prefix == "controller_button_"
 
     layout.label(text=section_label)
 
@@ -64,15 +67,32 @@ def _draw_prop_group(layout, cl_reader, handler, keys, prefix, section_label):
 
         # ── Sensor | Driver ───────────────────────────────────────
         val_split = split.split(factor=0.50)
+        val_split.enabled = not is_masked
 
-        # Sensor: Python dict value — label only (no RNA)
-        val_split.label(text=_fmt_sensor(sensor_val))
+        if is_boolean:
+            # Sensor: icon-only label (no RNA possible for Python dict values)
+            if sensor_val is not None:
+                sensor_icon = "CHECKBOX_HLT" if sensor_val else "CHECKBOX_DEHLT"
+                val_split.label(text="", icon=sensor_icon)
+            else:
+                val_split.label(text="—")
 
-        # Driver: cl_reader custom property — emboss=False keeps RNA right-click
-        if prop_name in cl_reader:
-            val_split.prop(cl_reader, f'["{prop_name}"]', text="", emboss=False)
+            # Driver: emboss=False prop — boolean custom prop renders as checkbox
+            # icon; right-click RNA access is preserved
+            if prop_name in cl_reader:
+                driver_icon = "CHECKBOX_HLT" if cl_reader[prop_name] else "CHECKBOX_DEHLT"
+                val_split.prop(cl_reader, f'["{prop_name}"]', text="", icon=driver_icon, emboss=False)
+            else:
+                val_split.label(text="—")
         else:
-            val_split.label(text="—")
+            # Sensor: formatted number label (no RNA)
+            val_split.label(text=_fmt_sensor(sensor_val))
+
+            # Driver: emboss=False prop — shows value, right-click RNA works
+            if prop_name in cl_reader:
+                val_split.prop(cl_reader, f'["{prop_name}"]', text="", emboss=False)
+            else:
+                val_split.label(text="—")
 
 
 class CL_PT_Main(bpy.types.Panel):
@@ -87,15 +107,21 @@ class CL_PT_Main(bpy.types.Panel):
         scene = context.scene
 
         # ── Connect / Disconnect ──────────────────────────────────
+        # Disabled while recording to prevent accidental disconnection
         row = layout.row()
         row.scale_y = 1.5
+        row.enabled = not scene.cl_record_modal_running
         if scene.cl_live_modal_running:
-            row.operator("wm.cl_live_controller_inputs", text="Stop", icon="PAUSE")
+            row.operator(
+                "wm.cl_live_controller_inputs",
+                text="Unlink Controller Inputs",
+                icon="UNLINKED",
+            )
         else:
             row.operator(
                 "wm.cl_live_controller_inputs",
-                text="Get Controller Inputs",
-                icon="PLAY",
+                text="Link Controller Inputs",
+                icon="LINKED",
             )
 
         if not scene.cl_live_modal_running:
