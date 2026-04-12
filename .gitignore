@@ -1,2 +1,3 @@
 /media
 *.zip
+__pycache__/**/*
