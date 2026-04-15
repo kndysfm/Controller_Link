@@ -18,6 +18,7 @@ from . import ui
 classes = (
     main.CL_OT_LiveControllerInputs,
     main.CL_OT_RecordControllerInputs,
+    main.CL_OT_SetCategoryMask,
     main.CL_OT_CreateNodegroup,
     ui.CL_PT_Main,
     ui.CL_PT_Axes,

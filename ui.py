@@ -102,6 +102,17 @@ def _get_context_data(context):
     return handler, cl_reader
 
 
+def _draw_category_lock_controls(layout, prefixes):
+    row = layout.row(align=True)
+    op_lock = row.operator("wm.cl_set_category_mask", text="Lock All", icon="LOCKED")
+    op_lock.prefixes = ";".join(prefixes)
+    op_lock.lock = True
+
+    op_unlock = row.operator("wm.cl_set_category_mask", text="Unlock All", icon="UNLOCKED")
+    op_unlock.prefixes = ";".join(prefixes)
+    op_unlock.lock = False
+
+
 # ── Main panel ────────────────────────────────────────────────────────────────
 
 class CL_PT_Main(bpy.types.Panel):
@@ -177,6 +188,7 @@ class CL_PT_Axes(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+        _draw_category_lock_controls(self.layout, ["controller_axis_"])
         _draw_prop_group(
             self.layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_axis_")),
@@ -201,6 +213,7 @@ class CL_PT_Buttons(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+        _draw_category_lock_controls(self.layout, ["controller_button_"])
         _draw_prop_group(
             self.layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_button_")),
@@ -228,6 +241,7 @@ class CL_PT_DelayedButtons(bpy.types.Panel):
             return
 
         layout.prop(context.scene, "cl_delayed_buttons_time", text="Delay T (s)")
+        _draw_category_lock_controls(layout, ["computed_button_delayed_"])
 
         _draw_prop_group(
             layout,
@@ -255,6 +269,8 @@ class CL_PT_IMU(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+
+        _draw_category_lock_controls(layout, ["computed_rot_euler_", "computed_rot_quat_", "computed_yaw_rate_"])
 
         euler_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_euler_"))
         quat_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_quat_"))
@@ -285,6 +301,8 @@ class CL_PT_Sensors(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+
+        _draw_category_lock_controls(layout, ["controller_accel_", "controller_gyro_"])
 
         accel_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_accel_"))
         gyro_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_gyro_"))
