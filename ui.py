@@ -148,6 +148,9 @@ class CL_PT_Main(bpy.types.Panel):
 
         layout.separator()
 
+        delay_row = layout.row(align=True)
+        delay_row.prop(scene, "cl_delayed_buttons_time", text="Delayed Buttons T (s)")
+
         # ── Controller name ───────────────────────────────────────
         handler, _ = _get_context_data(context)
         if handler and handler.controller:
@@ -202,6 +205,36 @@ class CL_PT_Buttons(bpy.types.Panel):
             self.layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_button_")),
             prefix="controller_button_",
+        )
+
+
+class CL_PT_DelayedButtons(bpy.types.Panel):
+    bl_label = "Delayed Buttons"
+    bl_idname = "CL_PT_DelayedButtons"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+
+        layout.prop(context.scene, "cl_delayed_buttons_time", text="Delay T (s)")
+
+        _draw_prop_group(
+            layout,
+            cl_reader,
+            handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("computed_button_delayed_")),
+            prefix="computed_button_delayed_",
         )
 
 

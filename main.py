@@ -62,6 +62,7 @@ class SDL2_Controller_Handler:
         self.is_gamecontroller = False
         # Live sensor values — always current regardless of mask state
         self.sensor_values = {}
+        self.delayed_button_values = {}
         self.imu = IMUFusion()
         self.last_ts = time.perf_counter()
 
@@ -158,6 +159,31 @@ class SDL2_Controller_Handler:
             f"euler=({euler[0]:+.4f}, {euler[1]:+.4f}, {euler[2]:+.4f})"
         )
 
+    def _update_delayed_buttons(self, cl_reader, dt, delay_seconds):
+        if delay_seconds <= 0.0:
+            step = 1.0
+        else:
+            step = min(1.0, dt / delay_seconds)
+
+        button_keys = sorted(
+            key for key in self.sensor_values.keys()
+            if key.startswith("controller_button_")
+        )
+
+        for button_key in button_keys:
+            pressed = bool(self.sensor_values.get(button_key, False))
+            target = 1.0 if pressed else 0.0
+            current = self.delayed_button_values.get(button_key, target)
+
+            if target > current:
+                current = min(target, current + step)
+            elif target < current:
+                current = max(target, current - step)
+
+            self.delayed_button_values[button_key] = current
+            delayed_prop = button_key.replace("controller_button_", "computed_button_delayed_", 1)
+            self._write_prop(cl_reader, delayed_prop, current)
+
     def poll(self):
         sdl2.SDL_PumpEvents()
         cl_reader = get_reader()
@@ -171,6 +197,11 @@ class SDL2_Controller_Handler:
             dt = 1.0 / 60.0
         elif dt > 0.1:
             dt = 0.1
+
+        scene = bpy.context.scene
+        delay_seconds = 0.2
+        if scene:
+            delay_seconds = max(0.0, float(getattr(scene, "cl_delayed_buttons_time", 0.2)))
 
         if self.is_gamecontroller and self.controller:
             # Poll GameController axes and buttons (standardized)
@@ -207,6 +238,8 @@ class SDL2_Controller_Handler:
         else:
             # No controller or joystick
             return
+
+        self._update_delayed_buttons(cl_reader, dt, delay_seconds)
 
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
         if self.is_gamecontroller and self.controller:

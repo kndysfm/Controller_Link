@@ -22,6 +22,7 @@ classes = (
     ui.CL_PT_Main,
     ui.CL_PT_Axes,
     ui.CL_PT_Buttons,
+    ui.CL_PT_DelayedButtons,
     ui.CL_PT_IMU,
     ui.CL_PT_Sensors,
 )
@@ -32,7 +33,21 @@ def register():
 
     bpy.types.Scene.cl_record_modal_running = bpy.props.BoolProperty(default=False)
     bpy.types.Scene.cl_live_modal_running = bpy.props.BoolProperty(default=False)
+    bpy.types.Scene.cl_delayed_buttons_time = bpy.props.FloatProperty(
+        name="Delayed Buttons Time",
+        description="Time in seconds for button value to reach target 0..1",
+        default=0.2,
+        min=0.0,
+        soft_max=2.0,
+    )
 
 def unregister():
+    if hasattr(bpy.types.Scene, "cl_delayed_buttons_time"):
+        del bpy.types.Scene.cl_delayed_buttons_time
+    if hasattr(bpy.types.Scene, "cl_live_modal_running"):
+        del bpy.types.Scene.cl_live_modal_running
+    if hasattr(bpy.types.Scene, "cl_record_modal_running"):
+        del bpy.types.Scene.cl_record_modal_running
+
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
