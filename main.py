@@ -63,6 +63,9 @@ class SDL2_Controller_Handler:
         # Live sensor values — always current regardless of mask state
         self.sensor_values = {}
         self.delayed_button_values = {}
+        self.integrated_axis_values = {}
+        self.last_scene_frame = None
+        self.last_integrated_start_frame = None
         self.imu = IMUFusion()
         self.last_ts = time.perf_counter()
 
@@ -184,6 +187,35 @@ class SDL2_Controller_Handler:
             delayed_prop = button_key.replace("controller_button_", "computed_button_delayed_", 1)
             self._write_prop(cl_reader, delayed_prop, current)
 
+    def _apply_axis_inversion(self, axis_name, value, invert_x, invert_y):
+        lowered = str(axis_name).lower()
+        if invert_x and lowered.endswith("x"):
+            return -value
+        if invert_y and lowered.endswith("y"):
+            return -value
+        return value
+
+    def _reset_integrated_axes(self, cl_reader):
+        self.integrated_axis_values.clear()
+        for key in list(cl_reader.keys()):
+            if key.startswith("computed_integrated_axis_"):
+                self._write_prop(cl_reader, key, 0.0)
+
+    def _update_integrated_axes(self, cl_reader, dt, speed):
+        axis_keys = sorted(
+            key for key in self.sensor_values.keys()
+            if key.startswith("controller_axis_")
+        )
+
+        for axis_key in axis_keys:
+            axis_value = float(self.sensor_values.get(axis_key, 0.0))
+            current = self.integrated_axis_values.get(axis_key, 0.0)
+            current += axis_value * speed * dt
+            self.integrated_axis_values[axis_key] = current
+
+            integrated_prop = axis_key.replace("controller_axis_", "computed_integrated_axis_", 1)
+            self._write_prop(cl_reader, integrated_prop, current)
+
     def poll(self):
         sdl2.SDL_PumpEvents()
         cl_reader = get_reader()
@@ -200,8 +232,16 @@ class SDL2_Controller_Handler:
 
         scene = bpy.context.scene
         delay_seconds = 0.2
+        invert_x = False
+        invert_y = False
+        integrated_speed = 1.0
+        integrated_start_frame = 1
         if scene:
             delay_seconds = max(0.0, float(getattr(scene, "cl_delayed_buttons_time", 0.2)))
+            invert_x = bool(getattr(scene, "cl_inverse_axis_x", False))
+            invert_y = bool(getattr(scene, "cl_inverse_axis_y", False))
+            integrated_speed = float(getattr(scene, "cl_integrated_axes_speed", 1.0))
+            integrated_start_frame = int(getattr(scene, "cl_integrated_axes_start_frame", 1))
 
         if self.is_gamecontroller and self.controller:
             # Poll GameController axes and buttons (standardized)
@@ -211,6 +251,7 @@ class SDL2_Controller_Handler:
                     prop_id = f"controller_axis_{name}"
                     raw = sdl2.SDL_GameControllerGetAxis(self.controller, axis)
                     value = max(-1.0, min(1.0, raw / 32767.0))
+                    value = self._apply_axis_inversion(name, value, invert_x, invert_y)
                     self._write_prop(cl_reader, prop_id, value)
 
             for button in range(sdl2.SDL_CONTROLLER_BUTTON_MAX):
@@ -239,7 +280,23 @@ class SDL2_Controller_Handler:
             # No controller or joystick
             return
 
+        if scene:
+            current_frame = int(scene.frame_current)
+            should_reset = False
+
+            if self.last_integrated_start_frame != integrated_start_frame:
+                should_reset = True
+            elif current_frame == integrated_start_frame and self.last_scene_frame != integrated_start_frame:
+                should_reset = True
+
+            if should_reset:
+                self._reset_integrated_axes(cl_reader)
+
+            self.last_scene_frame = current_frame
+            self.last_integrated_start_frame = integrated_start_frame
+
         self._update_delayed_buttons(cl_reader, dt, delay_seconds)
+        self._update_integrated_axes(cl_reader, dt, integrated_speed)
 
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
         if self.is_gamecontroller and self.controller:

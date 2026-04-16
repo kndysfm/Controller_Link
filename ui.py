@@ -185,14 +185,54 @@ class CL_PT_Axes(bpy.types.Panel):
         return context.scene.cl_live_modal_running
 
     def draw(self, context):
+        layout = self.layout
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
-        _draw_category_lock_controls(self.layout, ["controller_axis_"])
+
+        inv_row = layout.row(align=True)
+        inv_row.prop(context.scene, "cl_inverse_axis_x", text="Inverse X")
+        inv_row.prop(context.scene, "cl_inverse_axis_y", text="Inverse Y")
+
+        _draw_category_lock_controls(layout, ["controller_axis_"])
         _draw_prop_group(
-            self.layout, cl_reader, handler,
+            layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_axis_")),
             prefix="controller_axis_",
+        )
+
+
+class CL_PT_IntegratedAxes(bpy.types.Panel):
+    bl_label = "Integrated Axes"
+    bl_idname = "CL_PT_IntegratedAxes"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+
+        cfg_row = layout.row(align=True)
+        cfg_row.prop(context.scene, "cl_integrated_axes_speed", text="Speed")
+        cfg_row.prop(context.scene, "cl_integrated_axes_start_frame", text="Start Frame")
+
+        _draw_category_lock_controls(layout, ["computed_integrated_axis_"])
+
+        _draw_prop_group(
+            layout,
+            cl_reader,
+            handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("computed_integrated_axis_")),
+            prefix="computed_integrated_axis_",
         )
 
 
