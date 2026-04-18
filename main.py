@@ -62,6 +62,10 @@ class SDL2_Controller_Handler:
         self.is_gamecontroller = False
         # Live sensor values — always current regardless of mask state
         self.sensor_values = {}
+        self.delayed_button_values = {}
+        self.integrated_axis_values = {}
+        self.last_scene_frame = None
+        self.last_integrated_start_frame = None
         self.imu = IMUFusion()
         self.last_ts = time.perf_counter()
 
@@ -158,6 +162,60 @@ class SDL2_Controller_Handler:
             f"euler=({euler[0]:+.4f}, {euler[1]:+.4f}, {euler[2]:+.4f})"
         )
 
+    def _update_delayed_buttons(self, cl_reader, dt, delay_seconds):
+        if delay_seconds <= 0.0:
+            step = 1.0
+        else:
+            step = min(1.0, dt / delay_seconds)
+
+        button_keys = sorted(
+            key for key in self.sensor_values.keys()
+            if key.startswith("controller_button_")
+        )
+
+        for button_key in button_keys:
+            pressed = bool(self.sensor_values.get(button_key, False))
+            target = 1.0 if pressed else 0.0
+            current = self.delayed_button_values.get(button_key, target)
+
+            if target > current:
+                current = min(target, current + step)
+            elif target < current:
+                current = max(target, current - step)
+
+            self.delayed_button_values[button_key] = current
+            delayed_prop = button_key.replace("controller_button_", "computed_button_delayed_", 1)
+            self._write_prop(cl_reader, delayed_prop, current)
+
+    def _apply_axis_inversion(self, axis_name, value, invert_x, invert_y):
+        lowered = str(axis_name).lower()
+        if invert_x and lowered.endswith("x"):
+            return -value
+        if invert_y and lowered.endswith("y"):
+            return -value
+        return value
+
+    def _reset_integrated_axes(self, cl_reader):
+        self.integrated_axis_values.clear()
+        for key in list(cl_reader.keys()):
+            if key.startswith("computed_integrated_axis_"):
+                self._write_prop(cl_reader, key, 0.0)
+
+    def _update_integrated_axes(self, cl_reader, dt, speed):
+        axis_keys = sorted(
+            key for key in self.sensor_values.keys()
+            if key.startswith("controller_axis_")
+        )
+
+        for axis_key in axis_keys:
+            axis_value = float(self.sensor_values.get(axis_key, 0.0))
+            current = self.integrated_axis_values.get(axis_key, 0.0)
+            current += axis_value * speed * dt
+            self.integrated_axis_values[axis_key] = current
+
+            integrated_prop = axis_key.replace("controller_axis_", "computed_integrated_axis_", 1)
+            self._write_prop(cl_reader, integrated_prop, current)
+
     def poll(self):
         sdl2.SDL_PumpEvents()
         cl_reader = get_reader()
@@ -172,6 +230,19 @@ class SDL2_Controller_Handler:
         elif dt > 0.1:
             dt = 0.1
 
+        scene = bpy.context.scene
+        delay_seconds = 0.2
+        invert_x = False
+        invert_y = False
+        integrated_speed = 1.0
+        integrated_start_frame = 1
+        if scene:
+            delay_seconds = max(0.0, float(getattr(scene, "cl_delayed_buttons_time", 0.2)))
+            invert_x = bool(getattr(scene, "cl_inverse_axis_x", False))
+            invert_y = bool(getattr(scene, "cl_inverse_axis_y", False))
+            integrated_speed = float(getattr(scene, "cl_integrated_axes_speed", 1.0))
+            integrated_start_frame = int(getattr(scene, "cl_integrated_axes_start_frame", 1))
+
         if self.is_gamecontroller and self.controller:
             # Poll GameController axes and buttons (standardized)
             for axis in range(sdl2.SDL_CONTROLLER_AXIS_MAX):
@@ -180,6 +251,7 @@ class SDL2_Controller_Handler:
                     prop_id = f"controller_axis_{name}"
                     raw = sdl2.SDL_GameControllerGetAxis(self.controller, axis)
                     value = max(-1.0, min(1.0, raw / 32767.0))
+                    value = self._apply_axis_inversion(name, value, invert_x, invert_y)
                     self._write_prop(cl_reader, prop_id, value)
 
             for button in range(sdl2.SDL_CONTROLLER_BUTTON_MAX):
@@ -207,6 +279,24 @@ class SDL2_Controller_Handler:
         else:
             # No controller or joystick
             return
+
+        if scene:
+            current_frame = int(scene.frame_current)
+            should_reset = False
+
+            if self.last_integrated_start_frame != integrated_start_frame:
+                should_reset = True
+            elif current_frame == integrated_start_frame and self.last_scene_frame != integrated_start_frame:
+                should_reset = True
+
+            if should_reset:
+                self._reset_integrated_axes(cl_reader)
+
+            self.last_scene_frame = current_frame
+            self.last_integrated_start_frame = integrated_start_frame
+
+        self._update_delayed_buttons(cl_reader, dt, delay_seconds)
+        self._update_integrated_axes(cl_reader, dt, integrated_speed)
 
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
         if self.is_gamecontroller and self.controller:
@@ -331,6 +421,56 @@ class CL_OT_RecordControllerInputs(bpy.types.Operator):
             bpy.ops.wm.cl_create_nodegroup()
             self.report({'INFO'}, "Recording started.")
 
+        return {'FINISHED'}
+
+
+class CL_OT_SetCategoryMask(bpy.types.Operator):
+    """Lock or unlock all properties in one UI category via mask_ custom properties"""
+    bl_idname = "wm.cl_set_category_mask"
+    bl_label = "Set Category Lock"
+
+    __annotations__ = {
+        "prefixes": bpy.props.StringProperty(
+            name="Prefixes",
+            description="Semicolon-separated property prefixes to include",
+            default="",
+        ),
+        "lock": bpy.props.BoolProperty(
+            name="Lock",
+            description="True to lock (mask), False to unlock",
+            default=True,
+        ),
+    }
+
+    def execute(self, context):
+        reader = get_reader()
+        if not reader:
+            self.report({'WARNING'}, "Reader object not found.")
+            return {'CANCELLED'}
+
+        prefixes = [p.strip() for p in self.prefixes.split(";") if p.strip()]
+        if not prefixes:
+            self.report({'WARNING'}, "No category prefixes specified.")
+            return {'CANCELLED'}
+
+        changed = 0
+        keys = list(reader.keys())
+        for prop_name in keys:
+            if not any(prop_name.startswith(prefix) for prefix in prefixes):
+                continue
+
+            value = reader.get(prop_name)
+            if not isinstance(value, (float, int, bool)):
+                continue
+
+            mask_key = "mask_" + prop_name
+            reader[mask_key] = bool(self.lock)
+            changed += 1
+
+        self.report(
+            {'INFO'},
+            f"{'Locked' if self.lock else 'Unlocked'} {changed} properties.",
+        )
         return {'FINISHED'}
 
 

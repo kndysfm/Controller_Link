@@ -102,6 +102,17 @@ def _get_context_data(context):
     return handler, cl_reader
 
 
+def _draw_category_lock_controls(layout, prefixes):
+    row = layout.row(align=True)
+    op_lock = row.operator("wm.cl_set_category_mask", text="Lock All", icon="LOCKED")
+    op_lock.prefixes = ";".join(prefixes)
+    op_lock.lock = True
+
+    op_unlock = row.operator("wm.cl_set_category_mask", text="Unlock All", icon="UNLOCKED")
+    op_unlock.prefixes = ";".join(prefixes)
+    op_unlock.lock = False
+
+
 # ── Main panel ────────────────────────────────────────────────────────────────
 
 class CL_PT_Main(bpy.types.Panel):
@@ -148,6 +159,9 @@ class CL_PT_Main(bpy.types.Panel):
 
         layout.separator()
 
+        delay_row = layout.row(align=True)
+        delay_row.prop(scene, "cl_delayed_buttons_time", text="Delayed Buttons T (s)")
+
         # ── Controller name ───────────────────────────────────────
         handler, _ = _get_context_data(context)
         if handler and handler.controller:
@@ -171,13 +185,54 @@ class CL_PT_Axes(bpy.types.Panel):
         return context.scene.cl_live_modal_running
 
     def draw(self, context):
+        layout = self.layout
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+
+        inv_row = layout.row(align=True)
+        inv_row.prop(context.scene, "cl_inverse_axis_x", text="Inverse X")
+        inv_row.prop(context.scene, "cl_inverse_axis_y", text="Inverse Y")
+
+        _draw_category_lock_controls(layout, ["controller_axis_"])
         _draw_prop_group(
-            self.layout, cl_reader, handler,
+            layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_axis_")),
             prefix="controller_axis_",
+        )
+
+
+class CL_PT_IntegratedAxes(bpy.types.Panel):
+    bl_label = "Integrated Axes"
+    bl_idname = "CL_PT_IntegratedAxes"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+
+        cfg_row = layout.row(align=True)
+        cfg_row.prop(context.scene, "cl_integrated_axes_speed", text="Speed")
+        cfg_row.prop(context.scene, "cl_integrated_axes_start_frame", text="Start Frame")
+
+        _draw_category_lock_controls(layout, ["computed_integrated_axis_"])
+
+        _draw_prop_group(
+            layout,
+            cl_reader,
+            handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("computed_integrated_axis_")),
+            prefix="computed_integrated_axis_",
         )
 
 
@@ -198,10 +253,42 @@ class CL_PT_Buttons(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+        _draw_category_lock_controls(self.layout, ["controller_button_"])
         _draw_prop_group(
             self.layout, cl_reader, handler,
             keys=sorted(k for k in cl_reader.keys() if k.startswith("controller_button_")),
             prefix="controller_button_",
+        )
+
+
+class CL_PT_DelayedButtons(bpy.types.Panel):
+    bl_label = "Delayed Buttons"
+    bl_idname = "CL_PT_DelayedButtons"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "CL"
+    bl_parent_id = "CL_PT_Main"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.cl_live_modal_running
+
+    def draw(self, context):
+        layout = self.layout
+        handler, cl_reader = _get_context_data(context)
+        if not cl_reader:
+            return
+
+        layout.prop(context.scene, "cl_delayed_buttons_time", text="Delay T (s)")
+        _draw_category_lock_controls(layout, ["computed_button_delayed_"])
+
+        _draw_prop_group(
+            layout,
+            cl_reader,
+            handler,
+            keys=sorted(k for k in cl_reader.keys() if k.startswith("computed_button_delayed_")),
+            prefix="computed_button_delayed_",
         )
 
 
@@ -222,6 +309,8 @@ class CL_PT_IMU(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+
+        _draw_category_lock_controls(layout, ["computed_rot_euler_", "computed_rot_quat_", "computed_yaw_rate_"])
 
         euler_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_euler_"))
         quat_keys = sorted(k for k in cl_reader.keys() if k.startswith("computed_rot_quat_"))
@@ -252,6 +341,8 @@ class CL_PT_Sensors(bpy.types.Panel):
         handler, cl_reader = _get_context_data(context)
         if not cl_reader:
             return
+
+        _draw_category_lock_controls(layout, ["controller_accel_", "controller_gyro_"])
 
         accel_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_accel_"))
         gyro_keys = sorted(k for k in cl_reader.keys() if k.startswith("controller_gyro_"))
