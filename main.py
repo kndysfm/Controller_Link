@@ -5,6 +5,13 @@ import time
 
 from .imu import IMUFusion
 from .reader import get_reader, create_reader
+from .processing import (
+    apply_axis_inversion,
+    reset_integrated_axes,
+    update_delayed_buttons,
+    update_integrated_axes,
+)
+from .prop_writer import write_prop
 
 
 def keyframe_inputs(scene):
@@ -97,29 +104,6 @@ class SDL2_Controller_Handler:
             else:
                 print("No game controller or joystick found.")
 
-    def _write_prop(self, cl_reader, prop_id, value):
-        """Store live value in sensor_values always.
-        Write to cl_reader only when not masked, so masked properties
-        retain their previously recorded (animated) values as Driver output."""
-        self.sensor_values[prop_id] = value
-
-        # While timeline playback is running, do not push sensor values into
-        # animated custom props unless recording is explicitly active.
-        scene = bpy.context.scene
-        is_recording = bool(getattr(scene, "cl_record_modal_running", False)) if scene else False
-        screen = bpy.context.screen
-        is_playing = bool(screen and screen.is_animation_playing)
-        if is_playing and not is_recording:
-            return
-
-        mask_key = "mask_" + prop_id
-        # Initialize mask property on first encounter
-        if mask_key not in cl_reader:
-            cl_reader[mask_key] = False
-
-        if not cl_reader.get(mask_key, False):
-            cl_reader[prop_id] = value
-
     def _print_imu_debug(self):
         state = self.imu.get_debug_state()
         if not state:
@@ -150,60 +134,6 @@ class SDL2_Controller_Handler:
             f"quat=({quat[0]:+.4f}, {quat[1]:+.4f}, {quat[2]:+.4f}, {quat[3]:+.4f}) "
             f"euler=({euler[0]:+.4f}, {euler[1]:+.4f}, {euler[2]:+.4f})"
         )
-
-    def _update_delayed_buttons(self, cl_reader, dt, delay_seconds):
-        if delay_seconds <= 0.0:
-            step = 1.0
-        else:
-            step = min(1.0, dt / delay_seconds)
-
-        button_keys = sorted(
-            key for key in self.sensor_values.keys()
-            if key.startswith("controller_button_")
-        )
-
-        for button_key in button_keys:
-            pressed = bool(self.sensor_values.get(button_key, False))
-            target = 1.0 if pressed else 0.0
-            current = self.delayed_button_values.get(button_key, target)
-
-            if target > current:
-                current = min(target, current + step)
-            elif target < current:
-                current = max(target, current - step)
-
-            self.delayed_button_values[button_key] = current
-            delayed_prop = button_key.replace("controller_button_", "computed_button_delayed_", 1)
-            self._write_prop(cl_reader, delayed_prop, current)
-
-    def _apply_axis_inversion(self, axis_name, value, invert_x, invert_y):
-        lowered = str(axis_name).lower()
-        if invert_x and lowered.endswith("x"):
-            return -value
-        if invert_y and lowered.endswith("y"):
-            return -value
-        return value
-
-    def _reset_integrated_axes(self, cl_reader):
-        self.integrated_axis_values.clear()
-        for key in list(cl_reader.keys()):
-            if key.startswith("computed_integrated_axis_"):
-                self._write_prop(cl_reader, key, 0.0)
-
-    def _update_integrated_axes(self, cl_reader, dt, speed):
-        axis_keys = sorted(
-            key for key in self.sensor_values.keys()
-            if key.startswith("controller_axis_")
-        )
-
-        for axis_key in axis_keys:
-            axis_value = float(self.sensor_values.get(axis_key, 0.0))
-            current = self.integrated_axis_values.get(axis_key, 0.0)
-            current += axis_value * speed * dt
-            self.integrated_axis_values[axis_key] = current
-
-            integrated_prop = axis_key.replace("controller_axis_", "computed_integrated_axis_", 1)
-            self._write_prop(cl_reader, integrated_prop, current)
 
     def poll(self):
         sdl2.SDL_PumpEvents()
@@ -240,15 +170,15 @@ class SDL2_Controller_Handler:
                     prop_id = f"controller_axis_{name}"
                     raw = sdl2.SDL_GameControllerGetAxis(self.controller, axis)
                     value = max(-1.0, min(1.0, raw / 32767.0))
-                    value = self._apply_axis_inversion(name, value, invert_x, invert_y)
-                    self._write_prop(cl_reader, prop_id, value)
+                    value = apply_axis_inversion(name, value, invert_x, invert_y)
+                    write_prop(cl_reader, self.sensor_values, prop_id, value)
 
             for button in range(sdl2.SDL_CONTROLLER_BUTTON_MAX):
                 if sdl2.SDL_GameControllerHasButton(self.controller, button):
                     name = sdl2.SDL_GameControllerGetStringForButton(button).decode("utf-8")
                     prop_id = f"controller_button_{name}"
                     pressed = bool(sdl2.SDL_GameControllerGetButton(self.controller, button))
-                    self._write_prop(cl_reader, prop_id, pressed)
+                    write_prop(cl_reader, self.sensor_values, prop_id, pressed)
 
         elif self.joystick:
             # Poll raw joystick axes and buttons (fallback)
@@ -257,13 +187,13 @@ class SDL2_Controller_Handler:
                 raw = sdl2.SDL_JoystickGetAxis(self.joystick, axis)
                 value = max(-1.0, min(1.0, raw / 32767.0))
                 prop_id = f"controller_axis_{axis}"
-                self._write_prop(cl_reader, prop_id, value)
+                write_prop(cl_reader, self.sensor_values, prop_id, value)
 
             num_buttons = sdl2.SDL_JoystickNumButtons(self.joystick)
             for button in range(num_buttons):
                 pressed = bool(sdl2.SDL_JoystickGetButton(self.joystick, button))
                 prop_id = f"controller_button_{button}"
-                self._write_prop(cl_reader, prop_id, pressed)
+                write_prop(cl_reader, self.sensor_values, prop_id, pressed)
 
         else:
             # No controller or joystick
@@ -279,13 +209,31 @@ class SDL2_Controller_Handler:
                 should_reset = True
 
             if should_reset:
-                self._reset_integrated_axes(cl_reader)
+                reset_integrated_axes(
+                    cl_reader,
+                    self.integrated_axis_values,
+                    lambda reader, prop_id, value: write_prop(reader, self.sensor_values, prop_id, value),
+                )
 
             self.last_scene_frame = current_frame
             self.last_integrated_start_frame = integrated_start_frame
 
-        self._update_delayed_buttons(cl_reader, dt, delay_seconds)
-        self._update_integrated_axes(cl_reader, dt, integrated_speed)
+        update_delayed_buttons(
+            cl_reader,
+            self.sensor_values,
+            self.delayed_button_values,
+            dt,
+            delay_seconds,
+            lambda reader, prop_id, value: write_prop(reader, self.sensor_values, prop_id, value),
+        )
+        update_integrated_axes(
+            cl_reader,
+            self.sensor_values,
+            self.integrated_axis_values,
+            dt,
+            integrated_speed,
+            lambda reader, prop_id, value: write_prop(reader, self.sensor_values, prop_id, value),
+        )
 
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
         if self.is_gamecontroller and self.controller:
@@ -299,9 +247,9 @@ class SDL2_Controller_Handler:
                 )
                 if ret == 0:
                     accel = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
-                    self._write_prop(cl_reader, "controller_accel_x", accel[0])
-                    self._write_prop(cl_reader, "controller_accel_y", accel[1])
-                    self._write_prop(cl_reader, "controller_accel_z", accel[2])
+                    write_prop(cl_reader, self.sensor_values, "controller_accel_x", accel[0])
+                    write_prop(cl_reader, self.sensor_values, "controller_accel_y", accel[1])
+                    write_prop(cl_reader, self.sensor_values, "controller_accel_z", accel[2])
 
             if self.has_gyro:
                 ret = sdl2.SDL_GameControllerGetSensorData(
@@ -309,9 +257,9 @@ class SDL2_Controller_Handler:
                 )
                 if ret == 0:
                     gyro = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
-                    self._write_prop(cl_reader, "controller_gyro_x", gyro[0])
-                    self._write_prop(cl_reader, "controller_gyro_y", gyro[1])
-                    self._write_prop(cl_reader, "controller_gyro_z", gyro[2])
+                    write_prop(cl_reader, self.sensor_values, "controller_gyro_x", gyro[0])
+                    write_prop(cl_reader, self.sensor_values, "controller_gyro_y", gyro[1])
+                    write_prop(cl_reader, self.sensor_values, "controller_gyro_z", gyro[2])
 
             if gyro is not None:
                 self.imu.update(gyro_xyz=gyro, accel_xyz=accel, dt=dt)
@@ -323,14 +271,14 @@ class SDL2_Controller_Handler:
                 qw, qx, qy, qz = self.imu.get_quaternion_wxyz()
                 ex, ey, ez = self.imu.get_euler_xyz()
 
-                self._write_prop(cl_reader, "computed_rot_quat_w", qw)
-                self._write_prop(cl_reader, "computed_rot_quat_x", qx)
-                self._write_prop(cl_reader, "computed_rot_quat_y", qy)
-                self._write_prop(cl_reader, "computed_rot_quat_z", qz)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_w", qw)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_x", qx)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_y", qy)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_z", qz)
 
-                self._write_prop(cl_reader, "computed_rot_euler_x", ex)
-                self._write_prop(cl_reader, "computed_rot_euler_y", ey)
-                self._write_prop(cl_reader, "computed_rot_euler_z", ez)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_x", ex)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_y", ey)
+                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_z", ez)
 
         # Trigger update on the empty to force driver updates
         cl_reader.location = cl_reader.location
