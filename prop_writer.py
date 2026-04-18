@@ -1,3 +1,11 @@
+"""Custom property write policy.
+
+Responsibility:
+- Store live sensor values in memory every tick.
+- Guard writes to Blender custom properties based on playback/record state.
+- Apply mask initialization and mask-aware value updates.
+"""
+
 import bpy
 
 

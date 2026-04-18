@@ -1,3 +1,11 @@
+"""SDL device access layer.
+
+Responsibility:
+- Initialize and describe the active controller/joystick device.
+- Expose normalized iterators for axes and buttons.
+- Read accelerometer and gyroscope sensor samples.
+"""
+
 import ctypes
 from dataclasses import dataclass
 

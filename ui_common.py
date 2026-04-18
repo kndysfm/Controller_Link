@@ -1,3 +1,11 @@
+"""Shared UI drawing helpers.
+
+Responsibility:
+- Provide reusable drawing helpers for panel rows and category controls.
+- Resolve runtime context data used by multiple UI panels.
+- Keep panel classes focused on layout composition.
+"""
+
 from . import main
 
 

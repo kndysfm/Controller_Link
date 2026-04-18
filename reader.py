@@ -1,3 +1,10 @@
+"""Reader object access helpers.
+
+Responsibility:
+- Provide a single place to fetch or create the CL_reader object.
+- Keep reader naming and creation policy consistent across modules.
+"""
+
 import bpy
 
 

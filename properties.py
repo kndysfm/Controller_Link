@@ -1,3 +1,10 @@
+"""Scene property registration layer.
+
+Responsibility:
+- Define and register all addon Scene properties.
+- Remove registered properties during addon teardown.
+"""
+
 import bpy
 
 

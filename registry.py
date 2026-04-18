@@ -1,3 +1,10 @@
+"""Addon class registry.
+
+Responsibility:
+- Collect all operator and panel classes in one ordered tuple.
+- Provide a single source of truth for register/unregister order.
+"""
+
 from . import main
 from . import mask_ops
 from . import ui

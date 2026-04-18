@@ -1,3 +1,10 @@
+"""Category mask operators.
+
+Responsibility:
+- Implement lock/unlock operations for groups of custom properties.
+- Encapsulate mask_* write rules used by UI category controls.
+"""
+
 import bpy
 
 from .reader import get_reader

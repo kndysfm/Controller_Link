@@ -1,3 +1,11 @@
+"""Controller value processing helpers.
+
+Responsibility:
+- Apply axis inversion rules.
+- Update delayed button outputs.
+- Update and reset integrated axis outputs.
+"""
+
 def apply_axis_inversion(axis_name, value, invert_x, invert_y):
     lowered = str(axis_name).lower()
     if invert_x and lowered.endswith("x"):

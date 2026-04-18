@@ -1,3 +1,11 @@
+"""IMU output adapter.
+
+Responsibility:
+- Bridge raw gyro/accel samples to IMUFusion updates.
+- Emit computed rotation outputs for custom properties.
+- Own optional IMU debug print formatting and timing.
+"""
+
 from .imu import IMUFusion
 
 
