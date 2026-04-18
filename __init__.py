@@ -13,12 +13,13 @@
 
 import bpy
 from . import main
+from . import mask_ops
 from . import ui
 
 classes = (
     main.CL_OT_LiveControllerInputs,
     main.CL_OT_RecordControllerInputs,
-    main.CL_OT_SetCategoryMask,
+    mask_ops.CL_OT_SetCategoryMask,
     main.CL_OT_CreateNodegroup,
     ui.CL_PT_Main,
     ui.CL_PT_Axes,
