@@ -1,9 +1,7 @@
 import bpy
-import sdl2
-import ctypes
 import time
 
-from .imu import IMUFusion
+from .imu_adapter import IMUOutputAdapter
 from .reader import get_reader, create_reader
 from .processing import (
     apply_axis_inversion,
@@ -12,6 +10,14 @@ from .processing import (
     update_integrated_axes,
 )
 from .prop_writer import write_prop
+from .sdl_device import (
+    has_input_device,
+    initialize_device,
+    iter_axis_values,
+    iter_button_values,
+    pump_events,
+    read_motion_sensors,
+)
 
 
 def keyframe_inputs(scene):
@@ -52,91 +58,28 @@ def _stop_recording(context):
 
 class SDL2_Controller_Handler:
     def __init__(self):
-        self.controller = None
-        self.joystick = None
-        self.controller_name = ""
-        self.is_gamecontroller = False
+        self.device = initialize_device()
+        self.controller = self.device.controller
+        self.joystick = self.device.joystick
+        self.controller_name = self.device.controller_name
+        self.is_gamecontroller = self.device.is_gamecontroller
         # Live sensor values — always current regardless of mask state
         self.sensor_values = {}
         self.delayed_button_values = {}
         self.integrated_axis_values = {}
         self.last_scene_frame = None
         self.last_integrated_start_frame = None
-        self.imu = IMUFusion()
+        self.imu_adapter = IMUOutputAdapter()
+        self.imu = self.imu_adapter.imu
         self.last_ts = time.perf_counter()
 
         self.enable_imu_debug_print = False
         self.last_debug_print_ts = 0.0
-
-        sdl2.SDL_Init(sdl2.SDL_INIT_GAMECONTROLLER | sdl2.SDL_INIT_JOYSTICK)
-
-        for i in range(sdl2.SDL_NumJoysticks()):
-            if sdl2.SDL_IsGameController(i):
-                self.controller = sdl2.SDL_GameControllerOpen(i)
-                if self.controller:
-                    name_ptr = sdl2.SDL_GameControllerName(self.controller)
-                    self.controller_name = name_ptr.decode("utf-8") if name_ptr else "Unknown"
-                    self.is_gamecontroller = True
-                break
-
-        # Enable motion sensors if supported (e.g. DualSense accelerometer / gyro)
-        self.has_accel = False
-        self.has_gyro = False
-        if self.is_gamecontroller and self.controller:
-            if sdl2.SDL_GameControllerHasSensor(self.controller, sdl2.SDL_SENSOR_ACCEL):
-                sdl2.SDL_GameControllerSetSensorEnabled(self.controller, sdl2.SDL_SENSOR_ACCEL, True)
-                self.has_accel = True
-                print("[Controller Link] Accelerometer enabled.")
-            if sdl2.SDL_GameControllerHasSensor(self.controller, sdl2.SDL_SENSOR_GYRO):
-                sdl2.SDL_GameControllerSetSensorEnabled(self.controller, sdl2.SDL_SENSOR_GYRO, True)
-                self.has_gyro = True
-                print("[Controller Link] Gyroscope enabled.")
-
-        if not self.controller:
-            # Fallback to raw joystick if no recognized gamecontroller found
-            if sdl2.SDL_NumJoysticks() > 0:
-                self.joystick = sdl2.SDL_JoystickOpen(0)
-                if self.joystick:
-                    name_ptr = sdl2.SDL_JoystickName(self.joystick)
-                    self.controller_name = name_ptr.decode("utf-8") if name_ptr else "Unknown"
-                else:
-                    print("No joystick found.")
-            else:
-                print("No game controller or joystick found.")
-
-    def _print_imu_debug(self):
-        state = self.imu.get_debug_state()
-        if not state:
-            return
-
-        def fmt_vec(name, value):
-            if value is None:
-                return f"{name}=None"
-            return f"{name}=({value[0]:+.4f}, {value[1]:+.4f}, {value[2]:+.4f})"
-
-        quat = state.get("quat")
-        euler = state.get("euler")
-        accel_norm = state.get("accel_norm")
-        accel_norm_text = "None" if accel_norm is None else f"{accel_norm:.4f}"
-        accel_trusted = state.get("accel_trusted", False)
-
-        print(
-            "[Controller Link][IMU] "
-            f"dt={state.get('dt', 0.0):.4f} "
-            f"{fmt_vec('gyro_raw', state.get('gyro_raw'))} "
-            f"{fmt_vec('gyro_corrected', state.get('gyro_corrected'))} "
-            f"{fmt_vec('gyro_bias', state.get('gyro_bias'))} "
-            f"{fmt_vec('accel_raw', state.get('accel_raw'))} "
-            f"{fmt_vec('accel_lp', state.get('accel_lp'))} "
-            f"accel_norm={accel_norm_text} "
-            f"accel_trusted={accel_trusted} "
-            f"{fmt_vec('gravity_error', state.get('gravity_error'))} "
-            f"quat=({quat[0]:+.4f}, {quat[1]:+.4f}, {quat[2]:+.4f}, {quat[3]:+.4f}) "
-            f"euler=({euler[0]:+.4f}, {euler[1]:+.4f}, {euler[2]:+.4f})"
-        )
+        self.has_accel = self.device.has_accel
+        self.has_gyro = self.device.has_gyro
 
     def poll(self):
-        sdl2.SDL_PumpEvents()
+        pump_events()
         cl_reader = get_reader()
         if not cl_reader:
             return
@@ -162,42 +105,17 @@ class SDL2_Controller_Handler:
             integrated_speed = float(getattr(scene, "cl_integrated_axes_speed", 1.0))
             integrated_start_frame = int(getattr(scene, "cl_integrated_axes_start_frame", 1))
 
-        if self.is_gamecontroller and self.controller:
-            # Poll GameController axes and buttons (standardized)
-            for axis in range(sdl2.SDL_CONTROLLER_AXIS_MAX):
-                if sdl2.SDL_GameControllerHasAxis(self.controller, axis):
-                    name = sdl2.SDL_GameControllerGetStringForAxis(axis).decode("utf-8")
-                    prop_id = f"controller_axis_{name}"
-                    raw = sdl2.SDL_GameControllerGetAxis(self.controller, axis)
-                    value = max(-1.0, min(1.0, raw / 32767.0))
-                    value = apply_axis_inversion(name, value, invert_x, invert_y)
-                    write_prop(cl_reader, self.sensor_values, prop_id, value)
-
-            for button in range(sdl2.SDL_CONTROLLER_BUTTON_MAX):
-                if sdl2.SDL_GameControllerHasButton(self.controller, button):
-                    name = sdl2.SDL_GameControllerGetStringForButton(button).decode("utf-8")
-                    prop_id = f"controller_button_{name}"
-                    pressed = bool(sdl2.SDL_GameControllerGetButton(self.controller, button))
-                    write_prop(cl_reader, self.sensor_values, prop_id, pressed)
-
-        elif self.joystick:
-            # Poll raw joystick axes and buttons (fallback)
-            num_axes = sdl2.SDL_JoystickNumAxes(self.joystick)
-            for axis in range(num_axes):
-                raw = sdl2.SDL_JoystickGetAxis(self.joystick, axis)
-                value = max(-1.0, min(1.0, raw / 32767.0))
-                prop_id = f"controller_axis_{axis}"
-                write_prop(cl_reader, self.sensor_values, prop_id, value)
-
-            num_buttons = sdl2.SDL_JoystickNumButtons(self.joystick)
-            for button in range(num_buttons):
-                pressed = bool(sdl2.SDL_JoystickGetButton(self.joystick, button))
-                prop_id = f"controller_button_{button}"
-                write_prop(cl_reader, self.sensor_values, prop_id, pressed)
-
-        else:
-            # No controller or joystick
+        if not has_input_device(self.device):
             return
+
+        for axis_name, value in iter_axis_values(self.device):
+            prop_id = f"controller_axis_{axis_name}"
+            value = apply_axis_inversion(axis_name, value, invert_x, invert_y)
+            write_prop(cl_reader, self.sensor_values, prop_id, value)
+
+        for button_name, pressed in iter_button_values(self.device):
+            prop_id = f"controller_button_{button_name}"
+            write_prop(cl_reader, self.sensor_values, prop_id, bool(pressed))
 
         if scene:
             current_frame = int(scene.frame_current)
@@ -236,49 +154,27 @@ class SDL2_Controller_Handler:
         )
 
         # Poll motion sensors (accelerometer / gyroscope) — GameController API only
-        if self.is_gamecontroller and self.controller:
-            sensor_data = (ctypes.c_float * 3)()
-            accel = None
-            gyro = None
+        accel, gyro = read_motion_sensors(self.device)
+        if accel is not None:
+            write_prop(cl_reader, self.sensor_values, "controller_accel_x", accel[0])
+            write_prop(cl_reader, self.sensor_values, "controller_accel_y", accel[1])
+            write_prop(cl_reader, self.sensor_values, "controller_accel_z", accel[2])
 
-            if self.has_accel:
-                ret = sdl2.SDL_GameControllerGetSensorData(
-                    self.controller, sdl2.SDL_SENSOR_ACCEL, sensor_data, 3
-                )
-                if ret == 0:
-                    accel = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
-                    write_prop(cl_reader, self.sensor_values, "controller_accel_x", accel[0])
-                    write_prop(cl_reader, self.sensor_values, "controller_accel_y", accel[1])
-                    write_prop(cl_reader, self.sensor_values, "controller_accel_z", accel[2])
+        if gyro is not None:
+            write_prop(cl_reader, self.sensor_values, "controller_gyro_x", gyro[0])
+            write_prop(cl_reader, self.sensor_values, "controller_gyro_y", gyro[1])
+            write_prop(cl_reader, self.sensor_values, "controller_gyro_z", gyro[2])
 
-            if self.has_gyro:
-                ret = sdl2.SDL_GameControllerGetSensorData(
-                    self.controller, sdl2.SDL_SENSOR_GYRO, sensor_data, 3
-                )
-                if ret == 0:
-                    gyro = (float(sensor_data[0]), float(sensor_data[1]), float(sensor_data[2]))
-                    write_prop(cl_reader, self.sensor_values, "controller_gyro_x", gyro[0])
-                    write_prop(cl_reader, self.sensor_values, "controller_gyro_y", gyro[1])
-                    write_prop(cl_reader, self.sensor_values, "controller_gyro_z", gyro[2])
-
-            if gyro is not None:
-                self.imu.update(gyro_xyz=gyro, accel_xyz=accel, dt=dt)
-
-                if self.enable_imu_debug_print and now - self.last_debug_print_ts >= 0.5:
-                    self._print_imu_debug()
-                    self.last_debug_print_ts = now
-
-                qw, qx, qy, qz = self.imu.get_quaternion_wxyz()
-                ex, ey, ez = self.imu.get_euler_xyz()
-
-                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_w", qw)
-                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_x", qx)
-                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_y", qy)
-                write_prop(cl_reader, self.sensor_values, "computed_rot_quat_z", qz)
-
-                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_x", ex)
-                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_y", ey)
-                write_prop(cl_reader, self.sensor_values, "computed_rot_euler_z", ez)
+        self.imu_adapter.enable_debug_print = self.enable_imu_debug_print
+        self.imu_adapter.last_debug_print_ts = self.last_debug_print_ts
+        self.imu_adapter.process(
+            now,
+            dt,
+            accel,
+            gyro,
+            lambda prop_id, value: write_prop(cl_reader, self.sensor_values, prop_id, value),
+        )
+        self.last_debug_print_ts = self.imu_adapter.last_debug_print_ts
 
         # Trigger update on the empty to force driver updates
         cl_reader.location = cl_reader.location
